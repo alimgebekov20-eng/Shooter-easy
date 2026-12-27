@@ -25,7 +25,7 @@ function send(ws, data) {
 function cleanName(value) {
   return String(value || '').replace(/[<>\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
 }
-function roomId() {
+function makeRoomId() {
   let id;
   do { id = String(100000 + crypto.randomInt(900000)); } while (rooms.has(id));
   return id;
@@ -50,7 +50,7 @@ function broadcast(room, data) {
   const raw = JSON.stringify(data);
   room.players.forEach(function (p) { if (p.ws.readyState === WebSocket.OPEN) p.ws.send(raw); });
 }
-function roomUpdate(room) {
+function sendRoomUpdate(room) {
   broadcast(room, { type: 'room:update', room: publicRoom(room), players: publicPlayers(room) });
 }
 function listRooms(q) {
@@ -65,8 +65,8 @@ function listRooms(q) {
     .sort(function (a, b) { return b.createdAt - a.createdAt; })
     .slice(0, 50).map(publicRoom);
 }
-function error(ws, message) { send(ws, { type: 'error', message: message }); }
-function leave(ws) {
+function sendError(ws, message) { send(ws, { type: 'error', message: message }); }
+function leaveRoom(ws) {
   if (!ws.roomId) return;
   const room = rooms.get(ws.roomId);
   const leavingId = ws.playerId;
@@ -82,34 +82,34 @@ function leave(ws) {
   room.status = 'waiting';
   room.players.forEach(function (p) { p.hp = 100; p.lastHitAt = 0; p.team = null; });
   broadcast(room, { type: 'room:player-left', playerId: leavingId, playerName: leaving ? leaving.name : 'Игрок' });
-  roomUpdate(room);
+  sendRoomUpdate(room);
 }
 function createRoom(ws, msg) {
   const name = cleanName(msg.playerName);
   const mode = String(msg.mode || 'duel');
-  if (name.length < 2) return error(ws, 'Имя должно содержать минимум 2 символа.');
-  if (!MODES[mode]) return error(ws, 'Неизвестный игровой режим.');
-  if (rooms.size >= MAX_ROOMS) return error(ws, 'Слишком много комнат. Попробуй позже.');
-  leave(ws);
-  const id = roomId();
+  if (name.length < 2) return sendError(ws, 'Имя должно содержать минимум 2 символа.');
+  if (!MODES[mode]) return sendError(ws, 'Неизвестный игровой режим.');
+  if (rooms.size >= MAX_ROOMS) return sendError(ws, 'Слишком много комнат. Попробуй позже.');
+  leaveRoom(ws);
+  const id = makeRoomId();
   const player = { id: crypto.randomUUID(), name: name, hp: 100, color: COLORS[0], team: null, ws: ws, lastHitAt: 0 };
   const room = { id: id, mode: mode, hostId: player.id, hostName: name, players: [player], status: 'waiting', createdAt: Date.now() };
   rooms.set(id, room);
   ws.roomId = id; ws.playerId = player.id;
   send(ws, { type: 'room:created', room: publicRoom(room), playerId: player.id });
-  roomUpdate(room);
+  sendRoomUpdate(room);
 }
 function joinRoom(ws, msg) {
   const id = String(msg.roomId || '').trim().toUpperCase();
   const name = cleanName(msg.playerName);
   const room = rooms.get(id);
-  if (name.length < 2) return error(ws, 'Имя должно содержать минимум 2 символа.');
-  if (!room || room.status !== 'waiting') return error(ws, 'Лобби не найдено или матч уже начался.');
-  if (room.players.length >= MODES[room.mode].max) return error(ws, 'Лобби уже заполнено.');
+  if (name.length < 2) return sendError(ws, 'Имя должно содержать минимум 2 символа.');
+  if (!room || room.status !== 'waiting') return sendError(ws, 'Лобби не найдено или матч уже начался.');
+  if (room.players.length >= MODES[room.mode].max) return sendError(ws, 'Лобби уже заполнено.');
   if (room.players.some(function (p) { return p.name.toLowerCase() === name.toLowerCase(); })) {
-    return error(ws, 'В лобби уже есть игрок с таким именем.');
+    return sendError(ws, 'В лобби уже есть игрок с таким именем.');
   }
-  leave(ws);
+  leaveRoom(ws);
   const player = {
     id: crypto.randomUUID(), name: name, hp: 100,
     color: COLORS[room.players.length % COLORS.length], team: null, ws: ws, lastHitAt: 0
@@ -117,7 +117,7 @@ function joinRoom(ws, msg) {
   room.players.push(player);
   ws.roomId = id; ws.playerId = player.id;
   send(ws, { type: 'room:joined', room: publicRoom(room), playerId: player.id });
-  roomUpdate(room);
+  sendRoomUpdate(room);
   startRoom(room);
 }
 function startRoom(room) {
@@ -133,9 +133,9 @@ function endRoom(room, winnerId) {
   room.status = 'finished';
   broadcast(room, { type: 'game:end', winnerId: winnerId || null, players: publicPlayers(room) });
 }
-function hit(ws, msg) {
+function applyHit(ws, msg) {
   const room = rooms.get(ws.roomId);
-  if (!room || room.status !== 'playing') return error(ws, 'Матч ещё не начался.');
+  if (!room || room.status !== 'playing') return sendError(ws, 'Матч ещё не начался.');
   const attacker = room.players.find(function (p) { return p.id === ws.playerId; });
   const target = room.players.find(function (p) { return p.id === String(msg.targetId || ''); });
   if (!attacker || !target || attacker.id === target.id) return;
@@ -160,20 +160,20 @@ function hit(ws, msg) {
     }
   }
 }
-function handle(ws, raw) {
-  if (Buffer.byteLength(raw) > 8192) return error(ws, 'Слишком большое сообщение.');
+function handleMessage(ws, raw) {
+  if (Buffer.byteLength(raw) > 8192) return sendError(ws, 'Слишком большое сообщение.');
   let msg;
-  try { msg = JSON.parse(raw.toString()); } catch (_) { return error(ws, 'Некорректный JSON.'); }
+  try { msg = JSON.parse(raw.toString()); } catch (_) { return sendError(ws, 'Некорректный JSON.'); }
   if (!msg || typeof msg.type !== 'string') return;
   switch (msg.type) {
     case 'rooms:list': send(ws, { type: 'rooms:list', rooms: listRooms(msg.query) }); break;
     case 'room:create': createRoom(ws, msg); break;
     case 'room:join': joinRoom(ws, msg); break;
-    case 'room:leave': leave(ws); send(ws, { type: 'room:left' }); break;
-    case 'game:leave': leave(ws); break;
-    case 'game:hit': hit(ws, msg); break;
+    case 'room:leave': leaveRoom(ws); send(ws, { type: 'room:left' }); break;
+    case 'game:leave': leaveRoom(ws); break;
+    case 'game:hit': applyHit(ws, msg); break;
     case 'ping': send(ws, { type: 'pong', at: Date.now() }); break;
-    default: error(ws, 'Неизвестная команда.');
+    default: sendError(ws, 'Неизвестная команда.');
   }
 }
 
@@ -195,10 +195,14 @@ const server = http.createServer(function (req, res) {
       return res.end('Marker not found. Join the room first.');
     }
     const color = COLORS.includes(player.color) ? player.color : COLORS[0];
-    const safeName = player.name.replace(/[&<>\"']/g, function (c) {
-      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' })[c];
+    const safeName = player.name.replace(/[&<>"']/g, function (c) {
+      if (c === '&') return '&amp;';
+      if (c === '<') return '&lt;';
+      if (c === '>') return '&gt;';
+      if (c === '"') return '&quot;';
+      return '&#39;';
     });
-    const html = '<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1\"><meta name=\"theme-color\" content=\"' + color + '\"><title>IRLShooter marker</title><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}body{background:' + color + ';display:grid;place-items:center;font-family:Arial,sans-serif}.frame{width:min(72vmin,72vw);height:min(72vmin,72vw);background:' + color + ';border:clamp(12px,4vmin,28px) solid #fff;border-radius:20%;box-shadow:0 0 0 5px #101820,0 12px 40px #0005}.label{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,12px);text-align:center;color:#101820;font-weight:900;font-size:clamp(14px,4vw,25px);letter-spacing:2px}.name{display:block;font-size:.55em;letter-spacing:1px;margin-top:8px}</style></head><body><div class=\"frame\"></div><div class=\"label\">IRLSHOOTER MARKER<span class=\"name\">' + safeName + '</span></div></body></html>';
+    const html = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><meta name="theme-color" content="' + color + '"><title>IRLShooter marker</title><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}body{background:' + color + ';display:grid;place-items:center;font-family:Arial,sans-serif}.frame{width:min(72vmin,72vw);height:min(72vmin,72vw);background:' + color + ';border:clamp(12px,4vmin,28px) solid #fff;border-radius:20%;box-shadow:0 0 0 5px #101820,0 12px 40px #0005}.label{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,12px);text-align:center;color:#101820;font-weight:900;font-size:clamp(14px,4vw,25px);letter-spacing:2px}.name{display:block;font-size:.55em;letter-spacing:1px;margin-top:8px}</style></head><body><div class="frame"></div><div class="label">IRLSHOOTER MARKER<span class="name">' + safeName + '</span></div></body></html>';
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
@@ -218,9 +222,9 @@ wss.on('connection', function (ws) {
   ws.roomId = null;
   ws.playerId = null;
   ws.on('pong', function () { ws.isAlive = true; });
-  ws.on('message', function (raw) { handle(ws, raw); });
-  ws.on('close', function () { clients.delete(ws); leave(ws); });
-  ws.on('error', function () { clients.delete(ws); leave(ws); });
+  ws.on('message', function (raw) { handleMessage(ws, raw); });
+  ws.on('close', function () { clients.delete(ws); leaveRoom(ws); });
+  ws.on('error', function () { clients.delete(ws); leaveRoom(ws); });
   send(ws, { type: 'connected', protocol: 2, damage: DAMAGE });
 });
 
@@ -248,7 +252,8 @@ server.listen(PORT, '0.0.0.0', function () {
   console.log('IRLShooter server v2 on port ' + PORT + '; WebSocket: ' + WS_PATH);
 });
 function shutdown() {
-  clearInterval(heartbeat); clearInterval(cleanup);
+  clearInterval(heartbeat);
+  clearInterval(cleanup);
   wss.clients.forEach(function (ws) { ws.close(1001, 'Server shutdown'); });
   server.close(function () { process.exit(0); });
 }
