@@ -1,0 +1,10 @@
+{
+  "name": "irlshooter-server-v2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Lightweight WebSocket lobby and match-state server for IRLShooter",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "check": "node --check server.js" },
+  "dependencies": { "ws": "8.18.3" },
+  "engines": { "node": ">=20" }
+}
