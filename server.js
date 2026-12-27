@@ -18,8 +18,6 @@ const MODES = {
 };
 const rooms = new Map();
 const clients = new Set();
-const pendingHits = new Map();
-const HIT_CONFIRM_TIMEOUT_MS = 10000;
 const ALLOWED_ORIGINS = new Set([
   'capacitor://localhost',
   'http://localhost',
@@ -162,27 +160,7 @@ function applyHit(ws, msg) {
   const now = Date.now();
   if (now - attacker.lastHitAt < SHOT_COOLDOWN_MS) return;
   attacker.lastHitAt = now;
-  const requestId = crypto.randomUUID();
-  const timer = setTimeout(function () { pendingHits.delete(requestId); }, HIT_CONFIRM_TIMEOUT_MS);
-  pendingHits.set(requestId, { roomId: room.id, attackerId: attacker.id, targetId: target.id, timer });
-  send(target.ws, { type: 'game:hit-request', requestId: requestId, attackerId: attacker.id, attackerName: attacker.name, timeoutMs: HIT_CONFIRM_TIMEOUT_MS });
-  send(attacker.ws, { type: 'game:shot-sent', requestId: requestId, targetId: target.id });
-}
-function confirmHit(ws, msg) {
-  const requestId = String(msg.requestId || '');
-  const request = pendingHits.get(requestId);
-  if (!request || request.targetId !== ws.playerId || request.roomId !== ws.roomId) return;
-  clearTimeout(request.timer);
-  pendingHits.delete(requestId);
-  const room = rooms.get(request.roomId);
-  if (!room || room.status !== 'playing') return;
-  const attacker = room.players.find(function (p) { return p.id === request.attackerId; });
-  const target = room.players.find(function (p) { return p.id === request.targetId; });
-  if (msg.confirmed !== true) {
-    if (attacker) send(attacker.ws, { type: 'game:hit-declined', requestId: requestId });
-    return;
-  }
-  if (!attacker || !target || target.hp <= 0) return;
+  if (target.hp <= 0) return;
   target.hp = Math.max(0, target.hp - DAMAGE);
   broadcast(room, { type: 'game:hit', attackerId: attacker.id, attackerName: attacker.name, targetId: target.id, targetName: target.name, damage: DAMAGE, targetHp: target.hp, at: Date.now() });
   broadcast(room, { type: 'game:state', players: publicPlayers(room) });
@@ -209,7 +187,6 @@ function handleMessage(ws, raw) {
     case 'room:leave': leaveRoom(ws); send(ws, { type: 'room:left' }); break;
     case 'game:leave': leaveRoom(ws); break;
     case 'game:hit': applyHit(ws, msg); break;
-    case 'game:hit-confirm': confirmHit(ws, msg); break;
     case 'ping': send(ws, { type: 'pong', at: Date.now() }); break;
     default: sendError(ws, 'Неизвестная команда.');
   }
